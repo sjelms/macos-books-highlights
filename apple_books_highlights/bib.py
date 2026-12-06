@@ -45,11 +45,14 @@ class BibTexLibrarian:
             name = p.strip()
             if not name:
                 continue
-            last_first = [s.strip() for s in name.split(',', 1)]
-            if len(last_first) == 2:
-                full_name = f"{last_first[1]} {last_first[0]}".strip()
+            parts = [s.strip() for s in name.split(',', 2)]
+            if len(parts) == 3:
+                # BibTeX's three-part form is family name, suffix, given names.
+                full_name = f"{parts[2]} {parts[0]} {parts[1]}".strip()
+            elif len(parts) == 2:
+                full_name = f"{parts[1]} {parts[0]}".strip()
             else:
-                full_name = last_first[0]
+                full_name = parts[0]
             full_name = re.sub(r"\s+", " ", full_name)
             full_name = self._normalize_initials(full_name)
             people.append(full_name)
