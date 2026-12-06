@@ -67,47 +67,61 @@ class BibTexLibrarian:
         """
         Finds the best matching BibTeX entry for a given book title and author.
         """
+        authors_list = authors if isinstance(authors, list) else [authors] if authors else []
+        author_text = ', '.join(authors_list)
+        last_field = author_text.rsplit(',', 1)[-1].strip()
+
+        # Apple Books metadata places the BibTeX key after the last comma.
+        for entry in self.db.entries:
+            if last_field and entry.get('ID') == last_field:
+                print(f"  Matched BibTeX by citation key: {last_field}")
+                return entry
+
+        first_author = author_text.split(',', 1)[0].strip()
+        if not first_author:
+            return None
+
         best_match = None
         best_score = 0
-
-        # Ensure authors is a list of strings
-        authors_list = authors if isinstance(authors, list) else [authors] if authors else []
+        ambiguous = False
 
         for entry in self.db.entries:
             bib_title = entry.get('title', '')
-            bib_authors = self._get_authors_from_entry(entry)
+            bib_names = self._get_authors_from_entry(entry) + self._get_editors_from_entry(entry)
 
             title_score = fuzz.token_set_ratio(title, bib_title)
 
             if title_score > title_threshold:
-                author_score = 0
-                if authors_list and bib_authors:
-                    author_str = " ".join(sorted(authors_list))
-                    bib_author_str = " ".join(sorted(bib_authors))
-                    author_score = fuzz.token_set_ratio(author_str, bib_author_str)
-                
-                # If there are no authors from the book data, a strong title match is sufficient
-                if not authors_list or author_score > author_threshold:
+                author_score = max((fuzz.token_set_ratio(first_author, name) for name in bib_names), default=0)
+                if author_score > author_threshold:
                     total_score = title_score + author_score
                     if total_score > best_score:
                         best_score = total_score
                         best_match = entry
+                        ambiguous = False
+                    elif total_score == best_score:
+                        ambiguous = True
+        if ambiguous:
+            print("  BibTeX title and author match is ambiguous.")
+            return None
+        if best_match:
+            print(f"  Matched BibTeX by title and author/editor: {best_match['ID']}")
         return best_match
 
     def normalize_meta(self, entry: Dict[str, Any]) -> Dict[str, Any]:
         """
         Extracts and normalizes metadata from a BibTeX entry.
         """
-        raw_title = entry.get('title', '').strip()
+        raw_title = re.sub(r'\s+', ' ', entry.get('title', '')).strip()
         title = raw_title.replace(':', ' – ')
         title = re.sub(r"\s+[-–—]\s+", " – ", title)
         title = re.sub(r'\s+', ' ', title)
         title = title.rstrip('.,:; ')
 
-        short_title_split = re.split(r'[:–-]', raw_title)
+        short_title_split = re.split(r':|\s+[–—-]\s+', raw_title, maxsplit=1)
         short_title = short_title_split[0].strip() if short_title_split else title
 
-        year = entry.get('year', '')
+        year = entry.get('year') or entry.get('date', '')
         match_year = re.search(r'\b(\d{4})\b', year)
         year_clean = match_year.group(1) if match_year else year
 

@@ -1,18 +1,19 @@
 ---
-title: "{{ metadata.title }}"
+title: {{ metadata.title | yaml_string }}
 year: {{ metadata.year }}
-{% for author in metadata.authors %}author-{{ loop.index }}: "[[{{ author }}]]"
+{% for author in metadata.authors %}author-{{ loop.index }}: {{ ('[[' ~ author ~ ']]') | yaml_string }}
 {% endfor %}
-citation-key: "[[@{{ metadata.citation_key }}]]"
-book-id: {{ metadata.asset_id }}
+citation-key: {{ ('[[@' ~ metadata.citation_key ~ ']]') | yaml_string }}
+aliases:
+  - {{ metadata.short_title | yaml_string }}
+book-id: {{ metadata.asset_id | yaml_string }}
 highlights: {{ annotations|length }}
+type: {{ ('[[@' ~ metadata.entry_type ~ ']]') | yaml_string }}
+tags:
+{% for tag in tags %}  - {{ tag | yaml_string }}
+{% endfor %}
 creation: {{ creation_date }}
 modified: {{ modified_date }}
-type: "#{{ metadata.entry_type }}-ab"
-aliases:
-  - "{{ metadata.title }}"
-{% if metadata.short_title and metadata.short_title != metadata.title %}  - "{{ metadata.short_title }}"
-{% endif %}
 ---
 
 ## Highlights for [[@{{ metadata.citation_key }}]] on [[@{{ metadata.citation_key }}|{{ creation_date_short }}]]

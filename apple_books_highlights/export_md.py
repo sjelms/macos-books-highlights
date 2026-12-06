@@ -4,11 +4,12 @@ Handles the creation and updating of the Markdown export file.
 import json
 import pathlib
 import re
+import yaml
 from datetime import datetime
 from jinja2 import Environment, FileSystemLoader, Template
 
 # As per TECHNICAL.md, this is the required timestamp format for Obsidian.
-OBSIDIAN_TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
+OBSIDIAN_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M"
 
 # Mapping of Apple Books highlight color IDs to tags.
 # Based on common observation: 0: Yellow, 1: Green, 2: Blue, 3: Pink, 4: Purple
@@ -50,6 +51,7 @@ class MarkdownExporter:
         
         template_dir = pathlib.Path(__file__).parent / 'templates'
         self.jinja_env = Environment(loader=FileSystemLoader(template_dir), trim_blocks=True, lstrip_blocks=True)
+        self.jinja_env.filters['yaml_string'] = lambda value: json.dumps(value, ensure_ascii=False)
         self.main_template = self.jinja_env.get_template('export_md_template.md')
         self.append_template = Template(APPEND_TEMPLATE)
 
@@ -58,6 +60,41 @@ class MarkdownExporter:
         for ann in annotations:
             ann['tag'] = COLOR_MAP.get(ann.get('color'), '#general-ab')
         return annotations
+
+    def _refresh_frontmatter(self, content, metadata, annotations, now_str, date_short):
+        match = re.match(r'\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)', content, re.DOTALL)
+        if not match:
+            raise ValueError('Existing Markdown file has no recognizable YAML frontmatter')
+        frontmatter = match.group(1)
+        fields = list(re.finditer(r'(?m)^([A-Za-z_][\w-]*):(?:[ \t].*|[ \t]*)$', frontmatter))
+        if not fields or frontmatter[:fields[0].start()].strip():
+            raise ValueError('Cannot safely identify existing YAML properties')
+        blocks = [(m.group(1), frontmatter[m.start():fields[i+1].start() if i+1 < len(fields) else len(frontmatter)])
+                  for i, m in enumerate(fields)]
+        managed = {'title', 'year', 'citation-key', 'aliases', 'book-id', 'highlights', 'type', 'tags', 'creation', 'modified'}
+        extras = []
+        tags = ['books-ab']
+        creation = now_str
+        for key, block in blocks:
+            if key == 'creation':
+                creation = block.split(':', 1)[1].strip() or now_str
+            elif key == 'tags':
+                parsed = yaml.safe_load(block) or {}
+                existing_tags = parsed.get('tags') or []
+                if isinstance(existing_tags, str):
+                    existing_tags = [existing_tags]
+                if not isinstance(existing_tags, list) or not all(isinstance(tag, str) for tag in existing_tags):
+                    raise ValueError('Cannot safely preserve existing tags')
+                tags.extend(tag for tag in existing_tags if tag not in tags)
+            elif key not in managed and not re.fullmatch(r'author-\d+', key):
+                extras.append(block.rstrip())
+        rendered = self.main_template.render(metadata=metadata, annotations=annotations,
+            creation_date=creation, modified_date=now_str, creation_date_short=date_short, tags=tags)
+        new_frontmatter = rendered.split('---', 2)[1].strip('\n')
+        if extras:
+            new_frontmatter += '\n' + '\n'.join(extras)
+        yaml.safe_load(new_frontmatter)  # Do not write if preserved properties make invalid YAML.
+        return '---\n' + new_frontmatter + '\n---\n' + content[match.end():]
 
     def export(self, enriched_json_path: str):
         """Creates or updates a Markdown file from an enriched JSON file."""
@@ -80,7 +117,8 @@ class MarkdownExporter:
                 "annotations": annotations,
                 "creation_date": now_str,
                 "modified_date": now_str,
-                "creation_date_short": now.strftime('%Y-%m-%d')
+                "creation_date_short": now.strftime('%Y-%m-%d'),
+                "tags": ['books-ab']
             }
             markdown_content = self.main_template.render(render_context)
             md_path.write_text(markdown_content, encoding='utf-8')
@@ -91,20 +129,9 @@ class MarkdownExporter:
             
             new_annotations = [ann for ann in annotations if ann['annotation_id'] not in existing_ids]
 
-            if not new_annotations:
-                return # No new highlights to add
-
-            # Append new highlights to the file
-            append_context = {
-                "metadata": metadata,
-                "annotations": new_annotations,
-                "date_short": now.strftime('%Y-%m-%d')
-            }
-            append_content = self.append_template.render(append_context)
-            with md_path.open('a', encoding='utf-8') as f:
-                f.write(append_content)
-
-            # Update the 'modified' timestamp in the YAML front matter
-            # Use a lambda to ensure the replacement is handled correctly
-            new_content = re.sub(r"^(modified: ).*$", lambda m: m.group(1) + now_str, content, flags=re.MULTILINE)
-            md_path.write_text(new_content, encoding='utf-8')
+            updated = self._refresh_frontmatter(content, metadata, annotations, now_str, now.strftime('%Y-%m-%d'))
+            if new_annotations:
+                updated += self.append_template.render(metadata=metadata, annotations=new_annotations,
+                                                       date_short=now.strftime('%Y-%m-%d'))
+            if updated != content:
+                md_path.write_text(updated, encoding='utf-8')
