@@ -2,6 +2,7 @@ import pathlib
 import sqlite3
 import functools
 import subprocess
+import os
 from time import sleep
 from tqdm import tqdm
 
@@ -69,6 +70,24 @@ where ZANNOTATIONDELETED = 0 and (title not null and author not null) and ((sele
 
 order by ZANNOTATIONASSETID, ZPLLOCATIONRANGESTART;
 """
+
+
+def check_database_access():
+    """Check both Books database locations before opening Books or exporting."""
+    for label, directory in (("annotations", ANNOTATION_DB_PATH), ("library", BOOK_DB_PATH)):
+        try:
+            with os.scandir(directory) as entries:
+                databases = [directory / entry.name for entry in entries if entry.name.endswith('.sqlite')]
+            if not databases:
+                raise FileNotFoundError(f"Apple Books {label} database not found in {directory}")
+            with databases[0].open('rb') as db_file:
+                db_file.read(1)
+        except PermissionError as exc:
+            raise PermissionError(
+                f"Cannot access Apple Books {label} database at {directory}. "
+                "Check macOS Privacy & Security > Full Disk Access for the app running the command "
+                "(such as Terminal or Automator), then quit and reopen that app."
+            ) from exc
 
 
 @functools.lru_cache(maxsize=1)

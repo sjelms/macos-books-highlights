@@ -3,6 +3,8 @@
 
 import yaml
 import click
+import subprocess
+import tempfile
 from pathlib import Path
 from itertools import groupby
 from operator import itemgetter
@@ -23,6 +25,40 @@ def load_config(config_path='config.yaml'):
             config.update(yaml.safe_load(f) or {})
     return config
 
+
+def load_latest_bibliography(bibtex_path):
+    """Fetch and load the tracked upstream bibliography without changing the checkout."""
+    path = Path(bibtex_path).resolve()
+    git_directory = path.parent
+    def git(*args):
+        return subprocess.run(['git', '-C', str(git_directory), *args], check=True,
+                              capture_output=True, text=True)
+    try:
+        root = Path(git('rev-parse', '--show-toplevel').stdout.strip())
+        git_directory = root
+        relative_path = path.relative_to(root).as_posix()
+        git('ls-files', '--error-unmatch', '--', relative_path)
+        if git('status', '--porcelain', '--', relative_path).stdout.strip():
+            raise click.ClickException(f'Local bibliography has uncommitted changes: {path}. Commit or resolve them before syncing.')
+        remote = git('config', '--get', 'branch.' + git('branch', '--show-current').stdout.strip() + '.remote').stdout.strip()
+        if not remote or remote == '.':
+            raise click.ClickException('The current branch needs a configured remote upstream for the bibliography update.')
+        git('fetch', '--no-tags', remote)
+        upstream = git('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}').stdout.strip()
+        base = git('merge-base', 'HEAD', upstream).stdout.strip()
+        if git('diff', '--name-only', base, 'HEAD', '--', relative_path).stdout.strip():
+            raise click.ClickException('The local bibliography has commits not in the upstream history; resolve them before syncing.')
+        content = git('show', f'{upstream}:{relative_path}').stdout
+        with tempfile.TemporaryDirectory(prefix='books-bibtex-') as directory:
+            latest = Path(directory) / 'epub.bib'
+            latest.write_text(content, encoding='utf-8')
+            librarian = BibTexLibrarian(str(latest))
+        click.echo(f'Loaded latest bibliography from {upstream}.')
+        return librarian
+    except (subprocess.CalledProcessError, FileNotFoundError, ValueError) as exc:
+        detail = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
+        raise click.ClickException(f'Could not fetch the upstream bibliography: {detail}') from exc
+
 @click.group()
 def cli():
     """Apple Books Highlights Export Tool"""
@@ -32,7 +68,11 @@ def cli():
 @click.option('--norefresh', '-n', default=False, is_flag=True, help="Disable refreshing the database by opening and closing Apple Books.")
 def sync(norefresh):
     """Extracts highlights, enriches them with BibTeX, and exports to JSON, Markdown, and CSV."""
-    
+    try:
+        booksdb.check_database_access()
+    except (PermissionError, FileNotFoundError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
     # T017: Load config
     config = load_config()
     bibtex_path = config['bibtex_path']
@@ -41,7 +81,7 @@ def sync(norefresh):
     csv_dir = config['csv_output_dir']
 
     # Initialize exporters and librarian
-    bib_librarian = BibTexLibrarian(bibtex_path)
+    bib_librarian = load_latest_bibliography(bibtex_path)
     json_exporter = JsonExporter(json_dir)
     md_exporter = MarkdownExporter(md_dir)
     csv_exporter = CsvExporter(csv_dir)

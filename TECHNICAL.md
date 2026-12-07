@@ -1,178 +1,80 @@
-# Technical Outline: Apple Books Highlight Extraction
+# Apple Books highlights: technical guide
 
-This document outlines the technical plan for modifying this tool to extract Apple Books highlights and integrate them into the workflow established by the `pdf-highlight-extraction` project.
+The tool reads annotations from the local Apple Books databases, matches each book to the upstream version of `apple_books_highlights/epub.bib`, and exports enriched JSON, Obsidian Markdown and CSV. A BibTeX match is required; unmatched books are reported and skipped.
 
-## 1. Project Goals
+## Running the workflow
 
-- **Extract:** Pull all highlights, notes, and available metadata (book title, author, chapter) from the Apple Books desktop application's database.
-- **Enrich:** Augment the extracted data with rich bibliographic information by matching each book against a user-provided BibTeX library. A matching BibTeX entry is mandatory for processing.
-- **Structure:** Create a single, enriched JSON file for each book. This file will serve as the canonical "source of truth" for all downstream processing.
-- **Export:** Generate flexible output formats from the JSON data, specifically:
-    - **CSV:** For data analysis or spreadsheet use.
-    - **Markdown:** For integration into note-taking apps like Obsidian, replicating the precise formatting from the PDF project.
-- **Modularize:** Refactor the existing codebase to separate data extraction from data processing and exporting, allowing for a more robust and maintainable pipeline.
-
-## 2. Core Workflow
-
-Python and packages `~/python-venv/`
-
-The new workflow will be a multi-stage pipeline that transforms raw data from the Apple Books database into formatted, enriched notes.
-
-1.  **Invocation:** The user runs a single command, e.g., `apple-books-highlights sync`.
-2.  **Extraction:** The script connects to the Apple Books SQLite database and extracts all books and their associated annotations.
-3.  **BibTeX Lookup:** For each book, the script searches the user's BibTeX library for a matching entry based on title and author. If no match is found, the script will issue a warning and skip the book.
-4.  **Enrichment & Storage:** The script combines the extracted annotations with the metadata from the matched BibTeX entry and saves the result as an "enriched JSON" file. This file is the definitive record for the book.
-5.  **Export:** The script reads the enriched JSON files and generates the final Markdown and CSV outputs.
-
-## 3. Detailed Technical Outline
-
-### Phase 1: Refactor for JSON-first Extraction
-
-- **Modify `booksdb.py`:** Update the core extraction logic to fetch all available annotation data and return it as a Python dictionary or data class.
-- **Create `json_handler.py`:** This new module will produce the "enriched JSON" file, orchestrating the BibTeX lookup and data combination.
-- **Update `scripts/apple-books-highlights.py`:** The main entry point will be modified to drive the new pipeline.
-
-### Phase 2: BibTeX Metadata Enrichment
-
-- **Create `bibtex_lookup.py`:**
-    - This module will manage all interactions with the BibTeX library (`bibtexparser` dependency).
-    - **Metadata Normalization:** It will extract and normalize metadata from BibTeX entries:
-        - `citation_key`: The BibTeX entry ID (e.g., `Doe2022-gs`).
-        - `authors`/`editors`: Normalize names.
-        - **Title (`title`):**
-            - Replace colons with an en dash (` – `).
-            - Standardize various dash types (`-`, `–`, `—`) to a single, spaced en dash.
-            - Collapse multiple whitespace characters into a single space.
-            - Strip trailing punctuation (e.g., `.` `,` `:` `;`).
-        - **Short Title (`short_title`):**
-            - Derive from the *raw* title by splitting on the first colon or dash and taking the first segment.
-- **Configuration:** A `config.yaml` file will specify the path to the user's `.bib` file and output directories.
-
-### Phase 3: Exporting from JSON
-
-- **Create `exporters.py`:** This module will contain functions to generate the final output files from the enriched JSON, adhering to strict formatting rules.
-- **Markdown Exporter (Append-Only):**
-    - **Workflow:** The exporter will no longer overwrite existing Markdown files. Instead, it will append new highlights, preserving any manual additions.
-    - **State Management:** To achieve this, the exporter will fetch a unique ID for each annotation from the database. When writing, it will first parse the target Markdown file for the IDs of highlights already present (stored in invisible HTML comments).
-    - **Logic:** It will then compare the list of existing IDs with the list of current highlights from the book and append only the missing ones under a new dated heading.
-    - **YAML Front Matter:** On first creation, a `creation` timestamp is added. On subsequent updates, a `modified` timestamp is added or updated.
-
-## 4. Data Models & Formatting
-
-### Enriched JSON Structure
-
-A unique `annotation_id` is required to manage the append-only export logic.
-
-```json
-{
-  "metadata": {
-    "citation_key": "Harari2015-ab",
-    "asset_id": "E00F1E187CE35F700419AE8312F79913",
-    "title": "Sapiens – A Brief History of Humankind",
-    "authors": ["Yuval Noah Harari"],
-    "editors": [],
-    "year": 2015,
-    "doi": "",
-    "url": "",
-    "entry_type": "book",
-    "short_title": "Sapiens"
-  },
-  "annotations": [
-    {
-      "annotation_id": "FF1B3A84-A3C1-4326-8255-2392A644D333",
-      "highlight": "This was the key to Sapiens’ success.",
-      "note": "Very interesting example...",
-      "location": "2: The Tree of Knowledge",
-      "chapter": "2: The Tree of Knowledge",
-      "color": 3
-    }
-  ]
-}
-```
-
-### Markdown YAML Front Matter Example
-
-This block must be formatted precisely for Obsidian.
-
-```yaml
----
-title: "Sapiens – A Brief History of Humankind"
-year: 2015
-author-1: "[[Yuval Noah Harari]]"
-citation-key: "[[@Harari2015-ab]]"
-book-id: E00F1E187CE35F700419AE8312F79913
-highlights: 1
-creation: 2023-09-13 15:16:47
-modified: 2025-09-08 09:45:57
-type: "#book-ab"
-aliases:
-  - "Sapiens – A Brief History of Humankind"
-  - "Sapiens"
----
-```
-
-### Markdown Body Formatting Example
-
-This structure, including line breaks and hidden IDs, is critical.
-
-```markdown
-## Highlights for [[@Harari2015-ab]] on [[@Harari2015-ab|2023-09-13]]
-
-<!-- an_id: FF1B3A84-A3C1-4326-8255-2392A644D333 -->
-- This was the key to Sapiens’ success.
-> chapter: `2: The Tree of Knowledge`
-> tags: #general-ab
-
-
->[!memo]
-> Very interesting example...
-
-
-<!-- an_id: 901A3B84-A3C1-4326-8255-2392A644D456 -->
-- A conceptual framework for analysing the relationship between organisational culture and history.
-> tags: #secondary-ab
-
-
-### New highlights added on [[@Harari2015-ab|2025-09-08]]
-
-<!-- an_id: 456B3B84-A3C1-4326-8255-2392A644D789 -->
-- A third highlight added later.
-> tags: #important-ab
-
-## 5. File Naming Convention
-
-- **Format:** `<citation_key> <entry_type>-ab.<ext>`
-- **Example:** `Harari2015-ab book-ab.md`
-- **Requirement:** A matching BibTeX entry is mandatory. If no entry is found for a book, a warning will be logged, and no files will be created for that book.
-
-## 6. Installation & Usage
-
-This project is designed to be run from a specific Python virtual environment and requires an editable installation to function correctly due to its structure.
-
-**1. Environment Setup**
-
-Ensure you have the `~/python-venv/` virtual environment configured.
-
-**2. Install Dependencies**
-
-Install all required third-party packages.
+The project uses `~/python-venv` and an editable project installation. From the project root:
 
 ```bash
 ~/python-venv/bin/pip install -r requirements.txt
-```
-
-**3. Project Installation (Editable Mode)**
-
-To make the project's internal modules importable, it must be installed in editable mode. This links the source code to your Python environment without copying it.
-
-```bash
 ~/python-venv/bin/pip install -e .
-```
-
-**4. Running the Sync Process**
-
-To run the main script, execute the following command from the project's root directory:
-
-```bash
 ~/python-venv/bin/python scripts/apple-books-highlights.py sync
 ```
+
+For Automator, use `/bin/zsh` and keep the command on one line:
+
+```zsh
+cd /Users/stephenelms/Dev/macos-books-highlights && /Users/stephenelms/python-venv/bin/python scripts/apple-books-highlights.py sync
+```
+
+Use `sync -n` to omit the automatic Books refresh. Otherwise the script opens Books, waits 20 seconds and asks it to quit before reading the databases. The script reads `config.yaml` from the working directory and applies overrides from the ignored `config.local.yaml` alongside it. Relative paths are resolved from the working directory. Defaults are `output/json`, `output/markdown` and `output/csv`; the local `md_output_dir` override points directly to the Obsidian vault's `Literature Highlights/Apple Books` folder. Markdown is written there directly.
+
+## Permissions and preflight
+
+Before loading configuration or BibTeX, creating output directories, opening Books or exporting, `sync` checks that it can list both Apple Books database directories and read the first byte of the selected `.sqlite` file in each. These are under `~/Library/Containers/com.apple.iBooksX/Data/Documents/AEAnnotation` and `BKLibrary`. A permission denial or missing database stops the command immediately with an error; this check does not guarantee that a later SQLite query or output write will succeed.
+
+If access is denied, check **System Settings → Privacy & Security → Full Disk Access** for the app actually running the workflow, such as Terminal, Automator or a saved workflow application. Quit and reopen that app after changing its permission. Access granted to Terminal does not necessarily grant access to Automator. To check the annotation directory from Terminal:
+
+```zsh
+ls -la "$HOME/Library/Containers/com.apple.iBooksX/Data/Documents/AEAnnotation"
+```
+
+A prior permissions failure appeared as `FileNotFoundError: iBooks database not found` even though the file existed. The preflight now reports access denial separately. The Automator message `env: python: No such file or directory` can occur when a line break separates the Python executable from the script; use the single-line command above.
+
+## Processing and matching
+
+1. After the database access preflight, load configuration and fetch the current branch's Git remote. Load the configured bibliography from the updated upstream branch into a temporary file, without changing the checked-out bibliography or other working files. Stop before opening Books if the fetch fails, the upstream is unavailable, or the local bibliography has uncommitted or unmerged local changes. The working copy is not updated; the fetched version is used for that run. Initialize exporters, fetch annotations and group them by Apple Books asset ID.
+2. For each book, treat the final comma-separated item in the Apple Books author field as a possible citation key. If it exactly matches a BibTeX ID, select that entry.
+3. If there is no exact key match, compare the title against BibTeX titles and the first Apple Books author against individual BibTeX authors **or editors**. Both fuzzy scores must be greater than 80. The highest combined score wins; a tied best score is treated as ambiguous and skipped. The log reports the match method.
+4. Normalize the matched entry and write an enriched JSON file. Then export Markdown and CSV from that JSON. BibTeX supplies the citation key, title, author and editor names, entry type and year. The year comes from `year`, or from `date` when `year` is absent. Whitespace is collapsed in titles; colons and spaced dashes become ` – `. The short title ends before the first colon or spaced dash. Names in BibTeX's `family, suffix, given` form become `given family suffix`.
+
+The BibTeX parser can warn that nonstandard entry types such as `report` or `online` were not considered. Those warnings are separate from database permission failures and may mean such entries are unavailable for matching.
+
+## Obsidian Markdown
+
+Files use `<citation_key> <entry_type>-ab.md`. JSON and CSV use the corresponding filename with their own extensions. A new Markdown file has this frontmatter order (the year and type come from BibTeX):
+
+```yaml
+---
+title: "Artificial Intelligence – A Modern Approach"
+year: 2021
+author-1: "[[Stuart J Russell]]"
+author-2: "[[Peter Norvig]]"
+citation-key: "[[@Russell2021-vx]]"
+aliases:
+  - "Artificial Intelligence"
+book-id: "7AFF8E6B436567B49C02C3ABACA4C111"
+highlights: 15
+type: "[[@book]]"
+tags:
+  - "books-ab"
+creation: 2025-09-08T12:09
+modified: 2026-12-06T12:12
+---
+```
+
+There is one alias, derived from the short title; when there is no subtitle separator it can be the full title. YAML strings are escaped. Authors are numbered in BibTeX order; editors are available for matching but are not emitted as author fields. The `highlights` count comes from the current extracted annotations. New timestamps use local time at minute precision.
+
+On each successful export of a matched book, the exporter refreshes its managed frontmatter, even when there are no new highlights. It retains the existing creation value, other recognizable properties and existing tags, and adds `books-ab`. Existing note bodies are retained. The exporter validates the reconstructed YAML and raises an error rather than writing when it cannot safely interpret the frontmatter or tags. Notes for books not extracted or not matched on a run are not updated.
+
+Annotations contain hidden IDs such as `<!-- an_id: ... -->`. Existing IDs are compared to the extracted annotations, and only missing highlights are appended under a dated heading. Highlight tags are derived from the Apple Books color mapping in `export_md.py`. The Markdown body and manually added notes are not intentionally replaced.
+
+## Main modules
+
+- `scripts/apple-books-highlights.py`: CLI, preflight, orchestration and per-book reporting.
+- `apple_books_highlights/booksdb.py`: database access and annotation query.
+- `apple_books_highlights/bib.py`: BibTeX loading, matching and metadata normalization.
+- `apple_books_highlights/export_json.py`: enrichment and JSON output.
+- `apple_books_highlights/export_md.py` and `templates/export_md_template.md`: Markdown frontmatter and append-only highlights.
+- `apple_books_highlights/export_csv.py`: CSV output.
